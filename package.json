@@ -1,0 +1,17 @@
+{
+  "name": "he-thong-khao-thi-da-mon-gio-linh",
+  "version": "2.0.0",
+  "description": "Hệ thống khảo thí trực tuyến đa môn - TT GDNN-GDTX Gio Linh",
+  "main": "index.html",
+  "scripts": {
+    "start": "npx serve ."
+  },
+  "keywords": [
+    "exam",
+    "firebase",
+    "github-pages",
+    "hdtn"
+  ],
+  "author": "Nguyễn Giang Nam",
+  "license": "MIT"
+}
