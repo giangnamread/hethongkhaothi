@@ -568,6 +568,7 @@
         let currentlyViewedRecord = null;
         let deviceLocksCache = {};
         let cachedDeviceProfile = null;
+        let antiCheatArmed = false;
 
         function safeJsonParse(raw, fallback) {
             try {
@@ -1200,6 +1201,11 @@
             document.getElementById("student-exam-room").classList.remove("hidden");
             document.getElementById("exam-header-student").textContent = `${name} (${cls}) • ${getSubjectName(sub)} • Đề ${activeExamSession.examCode}`;
             renderStudentQuestions();
+
+            // Bật giám sát chống gian lận sau 1.2s để tránh báo nhầm lúc vừa chuyển giao diện
+            antiCheatArmed = false;
+            setTimeout(() => { if (activeExamSession) antiCheatArmed = true; }, 1200);
+
             clearInterval(examTimerInterval);
             examTimerInterval = setInterval(() => {
                 if (!activeExamSession) return;
@@ -1209,6 +1215,12 @@
                 document.getElementById("exam-timer").textContent = `${m}:${s}`;
                 if (activeExamSession.remainingSec <= 0) submitStudentExam(false);
             }, 1000);
+        }
+
+        function triggerCheatViolation(reason) {
+            if (!activeExamSession || !antiCheatArmed) return;
+            antiCheatArmed = false;
+            submitStudentExam(true, reason);
         }
 
         function renderStudentQuestions() {
@@ -1251,6 +1263,7 @@
 
         async function submitStudentExam(cheated = false, reason = "") {
             if (!activeExamSession) return;
+            antiCheatArmed = false;
             clearInterval(examTimerInterval);
             const sess = activeExamSession;
             activeExamSession = null;
@@ -1263,6 +1276,7 @@
             const correctCount = cheated ? 0 : details.filter(d => d.isCorrect).length;
             const score = cheated ? 0 : Number(((correctCount / sess.questions.length) * 10).toFixed(2));
             const dev = detectDeviceProfile();
+            const nowStr = new Date().toLocaleString("vi-VN");
 
             const record = {
                 id: `REC_${Date.now()}`,
@@ -1279,7 +1293,7 @@
                 totalQuestions: sess.questions.length,
                 cheated,
                 status: cheated ? `BỊ HỦY (${reason})` : "Hoàn thành",
-                submittedAt: new Date().toLocaleString("vi-VN"),
+                submittedAt: nowStr,
                 deviceFingerprint: dev.fingerprint,
                 deviceSummary: dev.summary,
                 details
@@ -1295,6 +1309,52 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(record)
             }).catch(() => {});
+
+            if (cheated) {
+                const lockEntry = {
+                    fingerprint: dev.fingerprint,
+                    locked: true,
+                    studentName: sess.studentName,
+                    studentClass: sess.studentClass,
+                    examCode: sess.examCode,
+                    subjectCode: sess.subjectCode,
+                    summary: dev.summary,
+                    reason: reason || "Rời khỏi màn hình thi",
+                    time: nowStr,
+                    timestamp: Date.now()
+                };
+                deviceLocksCache[dev.fingerprint] = lockEntry;
+                localStorage.setItem(STORAGE_KEY_DEVICE_LOCKS, JSON.stringify(deviceLocksCache));
+                fetch(`${getCloudBaseUrl()}/hdtn_device_locks/${dev.fingerprint}.json`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(lockEntry)
+                }).catch(() => {});
+
+                const alertEntry = {
+                    id: `ALT_${Date.now()}`,
+                    studentName: sess.studentName,
+                    studentClass: sess.studentClass,
+                    examCode: sess.examCode,
+                    deviceFingerprint: dev.fingerprint,
+                    deviceSummary: dev.summary,
+                    reason: reason || "Rời khỏi màn hình thi",
+                    time: nowStr,
+                    timestamp: Date.now()
+                };
+                fetch(`${getCloudBaseUrl()}/hdtn_alerts/${alertEntry.id}.json`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(alertEntry)
+                }).catch(() => {});
+
+                document.getElementById("student-exam-room").classList.add("hidden");
+                document.getElementById("cheat-reason-text").textContent = `Phát hiện vi phạm: ${reason || "Rời khỏi giao diện phòng thi hoặc chuyển sang ứng dụng/tab khác."}`;
+                document.getElementById("cheat-student-info").textContent = `${sess.studentName} — Lớp ${sess.studentClass} • Đề ${sess.examCode}`;
+                document.getElementById("cheat-device-info").textContent = `${dev.summary} (${dev.fingerprint})`;
+                document.getElementById("cheat-lock-overlay").classList.remove("hidden");
+                return;
+            }
 
             document.getElementById("student-exam-room").classList.add("hidden");
             document.getElementById("student-result-card").classList.remove("hidden");
@@ -1561,6 +1621,28 @@
             syncBankFromCloud(false);
             syncTeacherAccountsFromCloud(false);
             checkCurrentDeviceLock(false);
+
+            // Lắng nghe mọi hành vi thoát màn hình / chuyển tab / ẩn ứng dụng trên cả điện thoại & máy tính
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden && activeExamSession && antiCheatArmed) {
+                    triggerCheatViolation("Rời khỏi tab hoặc chuyển sang ứng dụng khác");
+                }
+            });
+            window.addEventListener("blur", () => {
+                if (activeExamSession && antiCheatArmed) {
+                    triggerCheatViolation("Mất tiêu điểm cửa sổ phòng thi");
+                }
+            });
+            window.addEventListener("pagehide", () => {
+                if (activeExamSession && antiCheatArmed) {
+                    triggerCheatViolation("Đóng hoặc thu nhỏ trình duyệt khi đang thi");
+                }
+            });
+            document.addEventListener("fullscreenchange", () => {
+                if (!document.fullscreenElement && activeExamSession && antiCheatArmed) {
+                    triggerCheatViolation("Thoát chế độ toàn màn hình");
+                }
+            });
         });
     </script>
 </body>
