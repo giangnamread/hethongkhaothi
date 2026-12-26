@@ -338,8 +338,8 @@
                     <button type="button" onclick="clearCurrentSubjectBank()" class="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs">
                         Xóa Bộ Đề Môn Này
                     </button>
-                    <button type="button" id="btn-clear-all-banks" onclick="clearAllBanksCloud()" class="hidden-section px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs">
-                        Xóa Tất Cả Bộ Đề (Admin)
+                    <button type="button" id="btn-clear-all-banks" onclick="clearAllBanksCloud()" class="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs">
+                        Reset Toàn Bộ Đề Trên Đám Mây
                     </button>
                 </div>
                 <p id="bank-status-msg" class="text-xs font-bold text-emerald-700"></p>
@@ -824,17 +824,53 @@
         }
 
         function parsePart2(raw) {
-            return raw.split(/\n+/).map(l => l.trim()).filter(Boolean).map((line, i) => {
-                const parts = line.split("|").map(x => x.trim());
-                const q = parts[0] || `Câu ${i + 1}`;
-                const stmts = [
-                    (parts[1] || "a) Ý a").replace(/^a\)\s*/i, ""),
-                    (parts[2] || "b) Ý b").replace(/^b\)\s*/i, ""),
-                    (parts[3] || "c) Ý c").replace(/^c\)\s*/i, ""),
-                    (parts[4] || "d) Ý d").replace(/^d\)\s*/i, "")
-                ];
-                const ansRaw = (parts[5] || "Đ,S,Đ,S").replace(/^Đáp án\s*:?\s*/i, "");
-                const ansArr = ansRaw.split(/[,\s]+/).map(x => (x.toUpperCase().startsWith("Đ") || x.toUpperCase() === "D" || x.toUpperCase() === "T") ? "Đ" : "S");
+            const text = String(raw || "").replace(/\r\n/g, "\n").replace(/\u00A0/g, " ").trim();
+            if (!text) return [];
+
+            // Nếu dán dạng 1 dòng có dấu | (mỗi câu trên 1 dòng và có đủ >= 4 dấu |)
+            const lines = text.split(/\n+/).map(l => l.trim()).filter(Boolean);
+            const allPipeFormat = lines.length > 0 && lines.every(l => (l.match(/\|/g) || []).length >= 4);
+            if (allPipeFormat) {
+                return lines.map((line, i) => {
+                    const parts = line.split("|").map(x => x.trim());
+                    const q = (parts[0] || `Câu ${i + 1}`).replace(/^Câu\s*\d+\s*[:.]\s*/i, "").trim() || `Câu ${i + 1}`;
+                    const stmts = [
+                        (parts[1] || "Ý a").replace(/^a\)\s*/i, "").trim(),
+                        (parts[2] || "Ý b").replace(/^b\)\s*/i, "").trim(),
+                        (parts[3] || "Ý c").replace(/^c\)\s*/i, "").trim(),
+                        (parts[4] || "Ý d").replace(/^d\)\s*/i, "").trim()
+                    ];
+                    const ansRaw = (parts[5] || "Đ,S,Đ,S").replace(/^Đáp\s*án\s*:?\s*/i, "");
+                    const ansTokens = ansRaw.match(/[ĐđDdSsTt]/g) || [];
+                    const ansArr = ansTokens.map(x => (x.toUpperCase() === "Đ" || x.toUpperCase() === "D" || x.toUpperCase() === "T") ? "Đ" : "S");
+                    while (ansArr.length < 4) ansArr.push("Đ");
+                    return { q, statements: stmts, answers: ansArr.slice(0, 4) };
+                });
+            }
+
+            // Dạng nhiều dòng (từ Word/tài liệu): luôn gộp theo từng khối "Câu <số>." / "Câu <số>:"
+            const blocks = text
+                .split(/(?=(?:^|\n)\s*Câu\s+\d+\s*[:.])/i)
+                .map(b => b.trim())
+                .filter(b => b.length > 0 && !/^Đáp\s*án\s*:?/i.test(b));
+
+            return blocks.map((blk, i) => {
+                const ansLineMatch = blk.match(/Đáp\s*án\s*:?\s*([^\n]+)/i);
+                const ansRaw = ansLineMatch ? ansLineMatch[1] : "Đ,S,Đ,S";
+                const cleanBlk = blk.replace(/\n?\s*Đáp\s*án\s*:?\s*[^\n]+/gi, "").trim();
+
+                const m = cleanBlk.match(/([\s\S]*?)(?:^|\n|\s)a\)\s*([\s\S]*?)(?:^|\n|\s)b\)\s*([\s\S]*?)(?:^|\n|\s)c\)\s*([\s\S]*?)(?:^|\n|\s)d\)\s*([\s\S]*)$/i);
+                let q = `Câu ${i + 1}`;
+                let stmts = ["Ý a", "Ý b", "Ý c", "Ý d"];
+                if (m) {
+                    q = m[1].replace(/^Câu\s*\d+\s*[:.]\s*/i, "").trim() || `Câu ${i + 1}`;
+                    stmts = [m[2].trim(), m[3].trim(), m[4].trim(), m[5].trim()];
+                } else {
+                    q = cleanBlk.replace(/^Câu\s*\d+\s*[:.]\s*/i, "").trim() || `Câu ${i + 1}`;
+                }
+
+                const ansTokens = ansRaw.match(/[ĐđDdSsTt]/g) || [];
+                const ansArr = ansTokens.map(x => (x.toUpperCase() === "Đ" || x.toUpperCase() === "D" || x.toUpperCase() === "T") ? "Đ" : "S");
                 while (ansArr.length < 4) ansArr.push("Đ");
                 return { q, statements: stmts, answers: ansArr.slice(0, 4) };
             });
@@ -896,8 +932,13 @@
             // Ưu tiên lấy đề đúng Lớp -> đúng Khối -> đề chung của Môn
             const keyClass = `${selectedSubjectCode}_G${grade}_${cls}`;
             const keyGrade = `${selectedSubjectCode}_G${grade}_ALL`;
-            const rawBank = bankData[keyClass] || bankData[keyGrade] || bankData[selectedSubjectCode] || generateDefaultSampleBank(selectedSubjectCode);
-            const poolP1 = Array.isArray(rawBank.p1) && rawBank.p1.length ? rawBank.p1 : generateDefaultSampleBank(selectedSubjectCode).p1;
+            const rawBank = bankData[keyClass] || bankData[keyGrade] || bankData[selectedSubjectCode];
+            if (!rawBank || (!rawBank.p1?.length && !rawBank.p2?.length && !rawBank.p3?.length && selectedSubjectCode !== "VAN")) {
+                err.textContent = `Môn ${getSubjectName(selectedSubjectCode)} hiện chưa có đề thi trên đám mây! Vui lòng vào Quản Lý Giáo Viên → Ngân Hàng Câu Hỏi để lưu bộ đề.`;
+                err.classList.remove("hidden-section");
+                return;
+            }
+            const poolP1 = Array.isArray(rawBank.p1) ? rawBank.p1 : [];
             const poolP2 = Array.isArray(rawBank.p2) ? rawBank.p2 : [];
             const poolP3 = Array.isArray(rawBank.p3) ? rawBank.p3 : [];
             const pickedP1 = shuffleArray(poolP1).slice(0, cfg.p1);
@@ -960,7 +1001,7 @@
                     <h3 class="font-extrabold text-blue-800 text-sm sm:text-base">PHẦN I. TRẮC NGHIỆM NHIỀU LỰA CHỌN (${activeExam.p1.length} câu • ${cfg.p1Pt}đ/câu)</h3>`;
                 html += activeExam.p1.map((item, idx) => `
                     <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                        <div class="font-bold text-xs sm:text-sm text-slate-900">Câu ${idx + 1}. ${item.q}</div>
+                        <div class="font-bold text-xs sm:text-sm text-slate-900">Câu ${idx + 1}. ${String(item.q || "").replace(/^Câu\s*\d+\s*[:.]?\s*/i, "")}</div>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             ${["A", "B", "C", "D"].map(k => `
                                 <label class="flex items-start gap-2 p-2.5 rounded-lg border border-slate-200 bg-white cursor-pointer hover:bg-blue-50 text-xs">
@@ -979,7 +1020,7 @@
                     <h3 class="font-extrabold text-purple-800 text-sm sm:text-base">PHẦN II. TRẮC NGHIỆM ĐÚNG / SAI (${activeExam.p2.length} câu • tối đa 1,0đ/câu)</h3>`;
                 html += activeExam.p2.map((item, idx) => `
                     <div class="p-3 rounded-xl bg-purple-50/40 border border-purple-200 space-y-2">
-                        <div class="font-bold text-xs sm:text-sm text-slate-900">Câu ${idx + 1}. ${item.q}</div>
+                        <div class="font-bold text-xs sm:text-sm text-slate-900">Câu ${idx + 1}. ${String(item.q || "").replace(/^Câu\s*\d+\s*[:.]?\s*/i, "")}</div>
                         <div class="space-y-1.5">
                             ${["a", "b", "c", "d"].map((lb, k) => `
                                 <div class="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-white border border-purple-100 text-xs">
@@ -1004,7 +1045,7 @@
                     <h3 class="font-extrabold text-emerald-800 text-sm sm:text-base">PHẦN III. TRẢ LỜI NGẮN (${activeExam.p3.length} câu • ${cfg.p3Pt}đ/câu)</h3>`;
                 html += activeExam.p3.map((item, idx) => `
                     <div class="p-3 rounded-xl bg-emerald-50/40 border border-emerald-200 space-y-2">
-                        <div class="font-bold text-xs sm:text-sm text-slate-900">Câu ${idx + 1}. ${item.q}</div>
+                        <div class="font-bold text-xs sm:text-sm text-slate-900">Câu ${idx + 1}. ${String(item.q || "").replace(/^Câu\s*\d+\s*[:.]?\s*/i, "")}</div>
                         <input type="text" placeholder="Nhập đáp án ngắn..." oninput="activeExam.ansP3[${idx}] = this.value" class="w-full sm:w-72 px-3 py-2 rounded-lg border border-emerald-300 bg-white text-xs font-semibold outline-none focus:ring-2 focus:ring-emerald-500" />
                     </div>
                 `).join("");
@@ -1480,7 +1521,7 @@
             sel.innerHTML = allowed.map(s => `<option value="${s.code}">${s.name}</option>`).join("");
             const clearAllBtn = document.getElementById("btn-clear-all-banks");
             if (clearAllBtn) {
-                clearAllBtn.classList.toggle("hidden-section", currentTeacher.role !== "admin");
+                clearAllBtn.classList.remove("hidden-section");
             }
             updateBankClassOptions();
             updateRecordsClassFilter();
@@ -1560,13 +1601,13 @@
         }
 
         async function clearAllBanksCloud() {
-            if (!currentTeacher || currentTeacher.role !== "admin") {
-                setBankStatus("Chỉ Admin mới có quyền xóa tất cả bộ đề!", true);
+            if (!currentTeacher) {
+                setBankStatus("Vui lòng đăng nhập Quản Lý Giáo Viên trước khi reset đề!", true);
                 return;
             }
-            if (!confirm("CẢNH BÁO: Bạn có chắc muốn xóa TẤT CẢ bộ đề của cả 13 môn trên đám mây Firebase không?")) return;
+            if (!confirm("CẢNH BÁO: Bạn có chắc muốn RESET (xóa sạch) TOÀN BỘ bộ đề của cả 13 môn trên đám mây Firebase không?")) return;
 
-            setBankStatus("Đang xóa tất cả bộ đề trên đám mây...");
+            setBankStatus("Đang reset toàn bộ bộ đề trên đám mây...");
             try {
                 const res = await fetch(`${FIREBASE_URL}/hdtn_bank.json`, {
                     method: "DELETE"
@@ -1577,9 +1618,9 @@
                 document.getElementById("bank-raw-p2").value = "";
                 document.getElementById("bank-raw-p3").value = "";
                 loadBankForSelectedSubject();
-                setBankStatus("Đã xóa toàn bộ bộ đề của tất cả các môn trên đám mây thành công!");
+                setBankStatus("Đã RESET (xóa sạch) toàn bộ bộ đề của tất cả các môn trên đám mây thành công!");
             } catch (e) {
-                setBankStatus(`Xóa tất cả bộ đề thất bại (${e.message}).`, true);
+                setBankStatus(`Reset toàn bộ bộ đề thất bại (${e.message}).`, true);
             }
         }
 
