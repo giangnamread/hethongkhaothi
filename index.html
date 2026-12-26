@@ -877,11 +877,41 @@
         }
 
         function parsePart3(raw) {
-            return raw.split(/\n+/).map(l => l.trim()).filter(Boolean).map((line, i) => {
-                const parts = line.split("|").map(x => x.trim());
-                const q = parts[0] || `Câu ${i + 1}`;
-                const ans = (parts[1] || "").replace(/^Đáp án\s*:?\s*/i, "").trim();
-                return { q, answer: ans };
+            const text = String(raw || "").replace(/\r\n/g, "\n").replace(/\u00A0/g, " ").trim();
+            if (!text) return [];
+
+            // Nếu tất cả các dòng đều có dấu | (định dạng 1 dòng: Câu 1... | Đáp án: ...)
+            const lines = text.split(/\n+/).map(l => l.trim()).filter(Boolean);
+            const allPipeFormat = lines.length > 0 && lines.every(l => l.includes("|"));
+            if (allPipeFormat) {
+                return lines.map((line, i) => {
+                    const parts = line.split("|").map(x => x.trim());
+                    const q = (parts[0] || `Câu ${i + 1}`).replace(/^Câu\s*\d+\s*[:.]\s*/i, "").trim() || `Câu ${i + 1}`;
+                    const ans = (parts[1] || "").replace(/^Đáp\s*án\s*:?\s*/i, "").trim();
+                    return { q, answer: ans };
+                });
+            }
+
+            // Dạng nhiều dòng (từ Word/tài liệu): gộp theo từng khối "Câu <số>." / "Câu <số>:"
+            const blocks = text
+                .split(/(?=(?:^|\n)\s*Câu\s+\d+\s*[:.])/i)
+                .map(b => b.trim())
+                .filter(b => b.length > 0 && !/^Đáp\s*án\s*:?/i.test(b));
+
+            return blocks.map((blk, i) => {
+                const ansMatch = blk.match(/(?:^|\n)\s*Đáp\s*án\s*:?\s*([^\n]+)/i);
+                let ans = ansMatch ? ansMatch[1].trim() : "";
+                // Nếu sau đáp án có lời giải (vd: "14. BC = √(...)" hoặc "24,6. Độ chính xác..."), chỉ lấy phần đáp số đầu tiên
+                if (ans.includes(". ")) {
+                    ans = ans.split(". ")[0].trim();
+                } else if (ans.endsWith(".")) {
+                    ans = ans.slice(0, -1).trim();
+                }
+                const cleanQ = blk
+                    .replace(/(?:^|\n)\s*Đáp\s*án\s*:?[^\n]*/gi, "")
+                    .replace(/^Câu\s*\d+\s*[:.]\s*/i, "")
+                    .trim() || `Câu ${i + 1}`;
+                return { q: cleanQ, answer: ans };
             });
         }
 
@@ -940,7 +970,9 @@
             }
             const poolP1 = Array.isArray(rawBank.p1) ? rawBank.p1 : [];
             const poolP2 = Array.isArray(rawBank.p2) ? rawBank.p2 : [];
-            const poolP3 = Array.isArray(rawBank.p3) ? rawBank.p3 : [];
+            const poolP3 = Array.isArray(rawBank.p3)
+                ? rawBank.p3.filter(item => item && item.q && !/^\s*Đáp\s*án\s*:?/i.test(String(item.q)))
+                : [];
             const pickedP1 = shuffleArray(poolP1).slice(0, cfg.p1);
             const pickedP2 = shuffleArray(poolP2).slice(0, cfg.p2);
             const pickedP3 = shuffleArray(poolP3).slice(0, cfg.p3);
